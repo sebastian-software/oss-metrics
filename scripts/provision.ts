@@ -53,16 +53,15 @@ export const DESIRED = {
     EnableOriginShield: true,
     OriginShieldZoneCode: "FR",
     EnableRequestCoalescing: true,
-    UseStaleWhileUpdating: true,
+    UseStaleWhileUpdating: false,
+    UseStaleWhileOffline: false,
   } as Record<string, unknown>,
   edgeRules: [
     {
-      // Standalone scripts run after the cache, and Bunny's smart cache does not
-      // cache JSON on its own: this rule is what makes the document cached.
-      // Keep the existing description to update its Guid in place.
-      // Usage is deliberately excluded from this former wildcard rule.
+      // Disable the old override in place. A fixed TTL on a shield hit can
+      // renew an old snapshot at the edge and override origin no-store.
       Description: "oss-metrics: cache /v1/ for an hour",
-      Enabled: true,
+      Enabled: false,
       ActionType: 3, // OverrideCacheTime
       ActionParameter1: "3600",
       ActionParameter2: "",

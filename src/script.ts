@@ -1,7 +1,7 @@
 /**
  * The Bunny edge script: serves the organization's metrics as one JSON
  * document. It runs on a cache miss only — the pull zone in front caches the
- * response for an hour (see README) — so the registries see a handful of
+ * response for up to 25 minutes per shared layer (see README) — so the registries see a handful of
  * requests an hour, whatever the traffic.
  *
  * Configuration comes from the script's environment (Bunny: Env Configuration);

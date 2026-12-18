@@ -15,8 +15,12 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 type Check = { ok: boolean; reason: string; cache?: null | string; skipped?: string[] };
 
-async function check(base: string): Promise<Check> {
-  const response = await fetch(`${base}${PATH}`, { headers: { accept: "application/json" } });
+async function check(base: string, encoding: string): Promise<Check> {
+  const response = await fetch(`${base}${PATH}`, {
+    headers: { accept: "application/json", "accept-encoding": encoding },
+    signal: AbortSignal.timeout(55_000),
+    redirect: "error",
+  });
   const cache = response.headers.get("cdn-cache");
   if (response.status !== 200) return { ok: false, reason: `status ${response.status}`, cache };
   if (response.headers.get("access-control-allow-origin") !== "*") {
@@ -24,8 +28,12 @@ async function check(base: string): Promise<Check> {
   }
   const body: unknown = await response.json();
   if (typeof body !== "object" || body === null) return { ok: false, reason: "not a JSON object", cache };
-  const document = body as { schema?: unknown; sources?: Record<string, unknown> };
+  const document = body as { schema?: unknown; generatedAt?: unknown; sources?: Record<string, unknown> };
   if (document.schema !== 1) return { ok: false, reason: `schema ${String(document.schema)}`, cache };
+  const age = typeof document.generatedAt === "string" ? Date.now() - Date.parse(document.generatedAt) : NaN;
+  if (!Number.isFinite(age) || age < -300_000 || age >= 3_600_000) {
+    return { ok: false, reason: "invalid or stale snapshot", cache };
+  }
   const sources = Object.entries(document.sources ?? {});
   const failing = sources.filter(([, state]) => state !== "ok" && state !== "skipped");
   if (failing.length > 0) return { ok: false, reason: `sources failing: ${failing.map(([name]) => name).join(", ")}`, cache };
@@ -34,21 +42,26 @@ async function check(base: string): Promise<Check> {
 }
 
 /** Healthy first, then cached: retried, since consecutive requests can reach different edge nodes. */
-export async function verify(base: string): Promise<void> {
+async function verifyVariant(base: string, encoding: string): Promise<void> {
   let last: Check = { ok: false, reason: "not checked" };
   for (let attempt = 1; attempt <= ATTEMPTS; attempt += 1) {
-    last = await check(base);
-    console.log(`${base}${PATH} #${attempt}: ${last.reason}, CDN-Cache ${last.cache ?? "—"}`);
+    last = await check(base, encoding);
+    console.log(`${base}${PATH} ${encoding} #${attempt}: ${last.reason}, CDN-Cache ${last.cache ?? "—"}`);
     if (last.ok && last.cache?.toUpperCase() === "HIT") {
       if (last.skipped?.length) {
         console.log(`::notice::${base}: skipped optional sources (${last.skipped.join(", ")}); see the README for configuration.`);
       }
-      await verifyAppUsage(base);
       return;
     }
     await pause(attempt * 1000);
   }
-  throw new Error(`${base}${PATH} ${last.ok ? "never came from the cache" : `is unhealthy: ${last.reason}`}`);
+  throw new Error(`${base}${PATH} ${encoding} ${last.ok ? "never came from the cache" : `is unhealthy: ${last.reason}`}`);
+}
+
+export async function verify(base: string): Promise<void> {
+  // Probe sequentially to avoid starting three cold collections at once.
+  for (const encoding of ["br", "identity", "gzip"]) await verifyVariant(base, encoding);
+  await verifyAppUsage(base);
 }
 
 /** Never print usage, upstream errors, credentials, or provider details. */

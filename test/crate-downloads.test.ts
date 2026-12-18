@@ -66,7 +66,7 @@ test("download lookup failure keeps the source available but shortens the respon
   assert.equal(metrics.sources.crates, "ok");
   assert.equal(metrics.crates.one.downloads, 500);
   assert.equal(metrics.crates.one.downloads30Days.count, null);
-  assert.equal(metricsResponse(metrics).headers.get("cache-control"), "public, max-age=60, s-maxage=300");
+  assert.equal(metricsResponse(metrics, now.getTime()).headers.get("cache-control"), "public, max-age=60, s-maxage=300, must-revalidate");
 });
 
 test("download enrichment stays inside the edge subrequest budget", async (t) => {
