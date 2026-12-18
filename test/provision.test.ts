@@ -107,7 +107,9 @@ test("an empty account converges on the full hosting", async () => {
   assert.equal(bunny.state.pullZone.CacheErrorResponses, false);
   assert.equal(bunny.state.pullZone.EnableSmartCache, false);
   assert.equal(bunny.state.pullZone.EdgeRules.length, 1);
-  assert.equal(bunny.state.pullZone.EdgeRules[0].ActionParameter1, "3600");
+  assert.equal(bunny.state.pullZone.UseStaleWhileUpdating, false);
+  assert.equal(bunny.state.pullZone.UseStaleWhileOffline, false);
+  assert.equal(bunny.state.pullZone.EdgeRules[0].Enabled, false);
   assert.deepEqual(bunny.state.pullZone.Hostnames, [
     { Value: "metrics.sebastian-software.com", HasCertificate: true, ForceSSL: true },
   ]);
@@ -200,6 +202,7 @@ test("analytics secrets are validated, passed only as runtime secrets, and never
 test("the previous wildcard cache rule is narrowed in place before publishing usage", async () => {
   const bunny = fakeBunny({ dnsReady: true });
   const previous = structuredClone(DESIRED);
+  previous.edgeRules[0].Enabled = true;
   previous.edgeRules[0].Triggers[0].PatternMatches = ["*/v1/*"];
   await provision(bunny.api, previous, {});
   const guid = bunny.state.pullZone.EdgeRules[0].Guid;
@@ -207,5 +210,6 @@ test("the previous wildcard cache rule is narrowed in place before publishing us
   assert.deepEqual(result.changes, ['updated edge rule "oss-metrics: cache /v1/ for an hour"']);
   assert.equal(bunny.state.pullZone.EdgeRules.length, 1);
   assert.equal(bunny.state.pullZone.EdgeRules[0].Guid, guid);
+  assert.equal(bunny.state.pullZone.EdgeRules[0].Enabled, false);
   assert.deepEqual(bunny.state.pullZone.EdgeRules[0].Triggers, DESIRED.edgeRules[0].Triggers);
 });

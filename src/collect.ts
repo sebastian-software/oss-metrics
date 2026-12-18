@@ -454,20 +454,20 @@ function releaseStatus(result: PromiseSettledResult<Record<string, ReleaseMetric
   return result.value === null ? "skipped" : "ok";
 }
 
-/**
- * The response for a metrics document: CORS-open, cached for an hour at the
- * edge and five minutes in the browser — shorter when a source failed, so a
- * registry hiccup does not stick for an hour — and never cached when nothing
- * answered.
- */
-export function metricsResponse(metrics: Metrics): Response {
+// Budget for two shared caches (shield and edge) and a browser. Even
+// if each starts its own TTL, leave five minutes for collection and transit.
+export function metricsResponse(metrics: Metrics, now = Date.now()): Response {
   // A skipped source (no token for releases) is configuration, not a failure.
   const states = Object.values(metrics.sources).filter((state) => state !== "skipped");
   const allFailed = states.every((state) => state === "error");
   const partial = states.includes("error") || Object.values(metrics.crates).some((crate) => crate.downloads30Days.count === null);
-  let cacheControl = "public, max-age=300, s-maxage=3600";
-  if (partial) cacheControl = "public, max-age=60, s-maxage=300";
-  if (allFailed) cacheControl = "no-store";
+  const age = Math.max(0, Math.ceil((now - Date.parse(metrics.generatedAt)) / 1000));
+  const remaining = 3600 - age;
+  const shared = Math.min(partial ? 300 : 1500, Math.floor((remaining - 1) / 2));
+  const browser = Math.min(partial ? 60 : 300, remaining - 2 * shared);
+  const cacheControl = !allFailed && shared > 0
+    ? `public, max-age=${browser}, s-maxage=${shared}, must-revalidate`
+    : "no-store";
   return new Response(JSON.stringify(metrics), {
     status: allFailed ? 502 : 200,
     headers: {

@@ -240,7 +240,7 @@ test("a failing source is reported, the others still answer, and the cache stays
 
   const response = metricsResponse(metrics);
   assert.equal(response.status, 200);
-  assert.equal(response.headers.get("cache-control"), "public, max-age=60, s-maxage=300");
+  assert.equal(response.headers.get("cache-control"), "public, max-age=60, s-maxage=300, must-revalidate");
   assert.equal(response.headers.get("access-control-allow-origin"), "*");
 });
 
@@ -260,9 +260,9 @@ test("analytics authentication failure preserves registry and GitHub data withou
   assert.equal(metrics.sources.npm, "ok");
   assert.equal(metrics.github.ferroni.stars, 7);
   assert.deepEqual(metrics.usage, {});
-  const response = metricsResponse(metrics);
+  const response = metricsResponse(metrics, Date.parse(metrics.generatedAt));
   assert.equal(response.status, 200);
-  assert.equal(response.headers.get("cache-control"), "public, max-age=60, s-maxage=300");
+  assert.equal(response.headers.get("cache-control"), "public, max-age=60, s-maxage=300, must-revalidate");
   assert.ok(!(await response.text()).includes("private-"));
 });
 
@@ -275,10 +275,10 @@ test("nothing answered: a 502 that no cache keeps", async () => {
   assert.equal(response.headers.get("cache-control"), "no-store");
 });
 
-test("a healthy document is cached an hour at the edge, five minutes in the browser", async () => {
+test("a healthy document is cached for 25 minutes per shared layer, five minutes in the browser", async () => {
   const { fetchImpl } = upstream();
   const response = metricsResponse(await collectMetrics(fetchImpl, config));
-  assert.equal(response.headers.get("cache-control"), "public, max-age=300, s-maxage=3600");
+  assert.equal(response.headers.get("cache-control"), "public, max-age=300, s-maxage=1500, must-revalidate");
   assert.equal(response.headers.get("content-type"), "application/json; charset=utf-8");
 });
 
@@ -311,7 +311,7 @@ test("a failing release lookup is reported without costing the stars", async () 
   assert.equal(metrics.sources.releases, "error");
   assert.equal(metrics.sources.github, "ok");
   assert.equal(metrics.github.ferroni?.stars, 7);
-  assert.equal(metricsResponse(metrics).headers.get("cache-control"), "public, max-age=60, s-maxage=300");
+  assert.equal(metricsResponse(metrics).headers.get("cache-control"), "public, max-age=60, s-maxage=300, must-revalidate");
 });
 
 test("release tags of every shape give their plain version", () => {
@@ -437,7 +437,7 @@ test("a timed-out npm source preserves healthy release data and the short partia
   assert.deepEqual(metrics.npm, {});
   const response = metricsResponse(metrics);
   assert.equal(response.status, 200);
-  assert.equal(response.headers.get("cache-control"), "public, max-age=60, s-maxage=300");
+  assert.equal(response.headers.get("cache-control"), "public, max-age=60, s-maxage=300, must-revalidate");
 });
 
 test("the crate request budget also cancels a stalled metadata body", async (t) => {
@@ -456,4 +456,20 @@ test("the crate request budget also cancels a stalled metadata body", async (t) 
     }));
   }, config), /crate deadline/u);
   assert.equal(cancelled, true);
+});
+
+test("the shield, edge and browser together cannot renew a snapshot past one hour", async () => {
+  const { fetchImpl } = upstream();
+  const metrics = await collectMetrics(fetchImpl, config);
+  const generated = Date.parse(metrics.generatedAt);
+  for (const age of [0, 301, 600, 2400, 3597, 3598, 3600, 86400]) {
+    const policy = metricsResponse(metrics, generated + age * 1000).headers.get("cache-control")!;
+    if (age >= 3598) {
+      assert.equal(policy, "no-store");
+      continue;
+    }
+    const match = /max-age=(\d+), s-maxage=(\d+), must-revalidate/.exec(policy);
+    assert.ok(match);
+    assert.ok(age + Number(match[1]) + 2 * Number(match[2]) <= 3600);
+  }
 });

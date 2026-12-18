@@ -2,7 +2,7 @@
 
 Live public metrics for every Sebastian Software project — GitHub stars and
 latest releases, crates.io and npm versions and downloads — as **one small JSON document**,
-served from a Bunny edge script and cached at the edge for an hour.
+served from a Bunny edge script and cached for up to 25 minutes per shared layer.
 
 Sites read one URL instead of calling GitHub, crates.io and npm from every
 visitor's browser. The registries see bounded, cached collections instead of
@@ -152,10 +152,12 @@ workflow-only and secret-only changes require a manual Bunny deployment.
   sources still complete. Crates retain their six-second request / 40-second
   collection limits and 1.1-second spacing; Rybbit retains its five-second budget.
 - **A failing source** is reported in `sources` with an empty map; the others
-  still answer, and the document is cached for five minutes instead of an hour.
+  still answer, and the document is cached for up to five minutes per shared layer.
   When nothing answers: `502`, not cached.
-- **Caching:** `Cache-Control: public, max-age=300, s-maxage=3600`, plus the pull
-  zone rules below. CORS is open (`Access-Control-Allow-Origin: *`).
+- **Caching** allows at most 25 minutes each for the shield and edge and five
+  minutes for browsers. The origin shortens these limits to fit the hour
+  remaining from `generatedAt` and sends `no-store` when the budget runs out.
+  CORS is open (`Access-Control-Allow-Origin: *`).
 - **Size:** about 15 KB, 3 KB gzipped (28 projects, 18 crates, 92 npm packages,
   2026-09-24).
 
@@ -391,8 +393,8 @@ Everything on Bunny is code in this repository and converges on every push to
 2. `scripts/provision.ts` — finds or creates the edge script `oss-metrics` with
    its pull zone `sebastian-oss-metrics`; sets the script's variables and its
    optional `GITHUB_TOKEN` secret; pull zone caching (query strings ignored, Origin
-   Shield, request coalescing, stale-while-updating); the edge rule that caches
-   `/v1/metrics.json` for an hour; the hostname `metrics.sebastian-software.com` with its free
+   Shield and request coalescing, both stale modes off), disables the old
+   one-hour override on `/v1/metrics.json` and configures the hostname `metrics.sebastian-software.com` with its free
    certificate and forced HTTPS. Stateless and idempotent: resources are looked
    up by name, settings written only when they differ — a second run changes
    no infrastructure settings. Variables and secrets are idempotent upserts on
@@ -403,7 +405,7 @@ Everything on Bunny is code in this repository and converges on every push to
    (noted with the commit), purges the pull zone.
 4. `scripts/verify.ts` — smoke check against the `b-cdn.net` host (and the custom
    hostname once its certificate exists): `200`, CORS open, `schema: 1`, every
-   source `ok`, and a repeat request served from the cache (`CDN-Cache: HIT`).
+   source `ok`, and a fresh cache hit for each of Brotli, gzip and identity.
    A failed check fails the workflow.
 
 ### Deployment credentials (GitHub Actions secrets)
@@ -455,8 +457,8 @@ Scripting $0.20 per million requests — mostly served from cache).
 `GET /v1/app-usage.json` adapts app-tracking's fixed public monthly projection.
 It stays separate from the cached registry and Rybbit metrics document. It
 requires no database, maintainer-login, or reporting credentials. The source
-and this response both use `no-store`; provisioning narrows the existing CDN
-cache rule to `/v1/metrics.json`, excluding usage. Deployment purges old cached
+and this response both use `no-store`. Provisioning disables the old CDN
+cache override. Deployment purges old cached
 responses. Pull-zone TTL overrides and negative caching are disabled so origin
 `no-store` also survives on 404s. No prior snapshot is retained or served during
 an outage.
