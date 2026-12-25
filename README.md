@@ -25,8 +25,9 @@ The activity-proxy definition and coverage checks live alongside the dashboard.
 `pnpm build:site` writes the redirect to `dist/site`, including a fallback link
 and canonical URL. `pnpm preview:site` serves it at
 `http://127.0.0.1:4173/oss-metrics/`. The Pages workflow publishes it independently
-of Bunny. API source, type, runtime-script, or lockfile changes trigger Bunny;
-workflow-only and secret-only changes require a manual Bunny deployment.
+of Bunny, together with the [daily crate downloads](#endpoint). API source, type,
+runtime-script, or lockfile changes trigger Bunny; workflow-only and secret-only
+changes require a manual Bunny deployment.
 
 ## Endpoint
 
@@ -108,35 +109,36 @@ workflow-only and secret-only changes require a manual Bunny deployment.
   (`SKILLS_REPO`): one entry per `skills/<name>/SKILL.md` with the number of
   `references/*.md` files, plus the number of `instructions/*.md` packs. The
   counts come from one recursive tree request on the default branch.
-- **Five base upstream requests** per refresh (GitHub pages add one each per 100
+- **Six base upstream requests** per refresh (GitHub pages add one each per 100
   repositories): GitHub `orgs/{org}/repos`, one GitHub GraphQL query for every
-  repository's latest release, the skills repository's tree, crates.io `crates?user_id=`, npm
-  `-/v1/search?text=maintainer:`. The npm search carries versions and monthly
+  repository's latest release, the skills repository's tree, crates.io `crates?user_id=`,
+  the daily crate downloads, npm `-/v1/search?text=maintainer:`. The npm search carries versions and monthly
   downloads for scoped packages too.
 - **crates.io 30-day downloads:** each crate also carries `downloads30Days`
   with an inclusive `start`, exclusive `end`, and nullable `count`. The window
-  covers the last 30 complete UTC dates before `generatedAt`, excluding today's
-  partial activity. The count sums daily downloads from the
+  covers 30 complete UTC dates, excluding today's partial activity. It usually
+  ends with the last midnight before `generatedAt`. For a short time after
+  midnight, or if the daily job fails, it ends earlier, so consumers must read
+  `start` and `end`. The count sums daily downloads from the
   [crate downloads endpoint](https://github.com/rust-lang/crates.io/blob/main/src/controllers/krate/downloads.rs),
   including both `version_downloads` (the newest five versions) and
   `meta.extra_downloads` (all older versions). Missing zero-download dates add
   nothing. Registry ingestion can lag behind actual downloads.
   `downloads` still means lifetime downloads; `recentDownloads` still covers
   crates.io's 90-day window. The new field is an additive schema-1 extension.
-  Failed or unattempted enrichment has `count: null`, preserving versions,
-  repository links, and existing totals. Consumers must keep an aggregate
-  unknown if any contributing crate has a null or absent count.
-- **Bounded crate requests:** metadata and daily-statistics requests are
-  serialized at least 1.1 seconds apart, following the
-  [crates.io data access policy](https://crates.io/data-access). At most 30
-  download lookups fit alongside the other bounded sources below Bunny's
-  50-subrequest limit. A failed lookup stops enrichment; a six-second request
-  timeout and 40-second collection deadline bound slow upstreams. Incomplete
-  enrichment shortens the response cache to five minutes. A cold collection
-  of the current 22 crates takes roughly 25 seconds; subsequent requests use
-  the existing edge cache, origin shield, and request coalescing. Browser
-  consumers should allow 45 seconds for a cold miss while retaining their
-  previous snapshot.
+  Unknown counts are `null`. Consumers must keep an aggregate unknown if any contributing crate has a null or absent count.
+- **Daily crate downloads:** crates.io needs one request per crate for these
+  counts and [allows one request per second](https://crates.io/data-access). That
+  takes about 95 seconds for 67 crates, which is too long for a metrics request
+  and too many requests for Bunny's limit of 50. The Pages workflow therefore
+  collects them at 00:23 and 06:23 UTC (`pnpm collect:crates`) and publishes
+  [`v1/crate-downloads.json`](https://sebastian-software.github.io/oss-metrics/v1/crate-downloads.json),
+  which the edge script reads with one request (`CRATE_DOWNLOADS_URL`). The job
+  repeats failed requests and fails if a count is still missing, so the last
+  complete file stays online. A crate that is not in the file has `null`, or zero
+  if it was created after the window. If the file is missing or invalid, all
+  counts are `null`, versions and lifetime totals stay available, and the response
+  cache is shortened to five minutes.
 - **Releases:** `github.<repo>.release` is the release GitHub marks "Latest"
   (no drafts, no prereleases), with `version` taken from the tag (`v0.3.0` and
   `ferrolex-v0.4.0` both give the plain version; a tag without semver is left
@@ -146,11 +148,10 @@ workflow-only and secret-only changes require a manual Bunny deployment.
   `METRICS_GITHUB_TOKEN` (a fine-grained token with read access to public
   repositories is enough); the deploy's smoke check passes a skipped source
   with a notice.
-- **Source deadlines:** GitHub REST, release GraphQL, npm, and skills each have
+- **Source deadlines:** GitHub REST, release GraphQL, crates, npm, and skills each have
   one ten-second budget covering response headers, streamed bodies, and every
   pagination request. Expiry aborts that source and cancels body reads; healthy
-  sources still complete. Crates retain their six-second request / 40-second
-  collection limits and 1.1-second spacing; Rybbit retains its five-second budget.
+  sources still complete. Rybbit retains its five-second budget.
 - **A failing source** is reported in `sources` with an empty map; the others
   still answer, and the document is cached for up to five minutes per shared layer.
   When nothing answers: `502`, not cached.

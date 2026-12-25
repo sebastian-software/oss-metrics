@@ -1,6 +1,12 @@
 /** Public, bounded crates.io daily-download aggregation. */
 export type Downloads30Days = { start: string; end: string; count: number | null };
 
+/** The file that a scheduled job publishes, with one window for all crates. */
+export type CrateDownloads = { schema: 1; start: string; end: string; counts: Record<string, number> };
+
+/** Where GitHub Pages serves the daily file (`.github/workflows/pages.yml`). */
+export const CRATE_DOWNLOADS_URL = "https://sebastian-software.github.io/oss-metrics/v1/crate-downloads.json";
+
 const DAY_MS = 86_400_000;
 
 export function downloadsWindow(now: Date): Downloads30Days {
@@ -30,4 +36,23 @@ export function sumCrateDownloads(body: unknown, window: Downloads30Days): numbe
     if (!Number.isSafeInteger(total)) throw new Error("Crate download count exceeds the integer limit");
   }
   return total;
+}
+
+/** Checks the daily file. One wrong count makes the whole file invalid. */
+export function parseCrateDownloads(body: unknown): CrateDownloads {
+  if (typeof body !== "object" || body === null || !("schema" in body) || body.schema !== 1 ||
+    !("end" in body) || typeof body.end !== "string" || !("start" in body) ||
+    !("counts" in body) || typeof body.counts !== "object" || body.counts === null) {
+    throw new Error("Invalid daily crate downloads");
+  }
+  const { start, end } = downloadsWindow(new Date(body.end));
+  if (body.start !== start || body.end !== end) throw new Error("Invalid window of the daily crate downloads");
+  const counts: Record<string, number> = {};
+  for (const [name, value] of Object.entries(body.counts)) {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+      throw new Error("Invalid count in the daily crate downloads");
+    }
+    counts[name] = value;
+  }
+  return { schema: 1, start, end, counts };
 }

@@ -8,6 +8,7 @@ const config: Config = {
   githubTopic: "oss-project",
   githubExcludeTopic: "oss-exclude",
   cratesUserId: "385008",
+  crateDownloadsUrl: "https://pages.example/crate-downloads.json",
   npmMaintainer: "swernerx",
   skillsRepo: "skills.sebastian-software.com",
   userAgent: "oss-metrics test",
@@ -124,7 +125,8 @@ function upstream(
           },
         ],
       }),
-    crateDownloads: () => json({ version_downloads: [], meta: { extra_downloads: [] } }),
+    crateDownloads: () =>
+      json({ schema: 1, start: "2026-08-25T00:00:00.000Z", end: "2026-09-24T00:00:00.000Z", counts: { ferroni: 640 } }),
     ...overrides,
   };
   const fetchImpl = async (url: string, init?: RequestInit) => {
@@ -133,7 +135,7 @@ function upstream(
     if (url.includes("page=2") && url.includes("github")) return answers.github2();
     if (url.includes("/git/trees/")) return answers.skills();
     if (url.startsWith("https://api.github.com/")) return answers.github();
-    if (url.startsWith("https://crates.io/") && url.endsWith("/downloads")) return answers.crateDownloads();
+    if (url === config.crateDownloadsUrl) return answers.crateDownloads();
     if (url.startsWith("https://crates.io/")) return answers.crates();
     if (url.startsWith("https://registry.npmjs.org/")) return answers.npm();
     throw new Error(`unexpected ${url}`);
@@ -159,7 +161,7 @@ test("one document for the organization, including each crate's 30-day downloads
     version: "1.4.2",
     downloads: 1746,
     recentDownloads: 1300,
-    downloads30Days: { start: "2026-08-25T00:00:00.000Z", end: "2026-09-24T00:00:00.000Z", count: 0 },
+    downloads30Days: { start: "2026-08-25T00:00:00.000Z", end: "2026-09-24T00:00:00.000Z", count: 640 },
     publishedAt: "2026-09-23T08:00:00Z",
     repo: "ferroni",
   });
@@ -171,7 +173,7 @@ test("one document for the organization, including each crate's 30-day downloads
   });
   assert.equal(metrics.npm.ferromark?.repo, undefined, "a repository outside the org is not linked");
   assert.equal(metrics.npm["@palamedes/cli-linux-x64-gnu"], undefined, "platform binaries are not projects");
-  assert.equal(calls.length, 6, "github (2 pages), skills tree, crates, crate downloads, npm");
+  assert.equal(calls.length, 6, "github (2 pages), skills tree, crates, daily crate downloads, npm");
   assert.ok(calls.every((call) => call.headers["user-agent"] === "oss-metrics test"), "every call identifies itself");
 });
 
@@ -444,7 +446,7 @@ test("the crate request budget also cancels a stalled metadata body", async (t) 
   const timeout = AbortSignal.timeout;
   const controller = new AbortController();
   t.mock.method(AbortSignal, "timeout", (milliseconds: number) =>
-    milliseconds === 6000 ? controller.signal : timeout(milliseconds),
+    milliseconds === 10_000 ? controller.signal : timeout(milliseconds),
   );
   let cancelled = false;
   await assert.rejects(collectCrates(async (_url, init) => {
