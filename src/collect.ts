@@ -10,7 +10,7 @@
  */
 
 import { collectRybbit, type ProjectUsage, type RybbitSourceConfig } from "./rybbit.ts";
-import { downloadsWindow, sumCrateDownloads, type Downloads30Days } from "./crate-downloads.ts";
+import { type CrateDownloads, type Downloads30Days, downloadsWindow, parseCrateDownloads } from "./crate-downloads.ts";
 
 export type Config = {
   /** GitHub organization whose projects are listed. */
@@ -29,6 +29,8 @@ export type Config = {
   skillsRepo: string;
   /** Numeric crates.io user id whose crates are listed (swernerx: 385008). */
   cratesUserId: string;
+  /** The daily file with every crate's 30-day downloads, from `scripts/collect-crate-downloads.ts`. */
+  crateDownloadsUrl: string;
   /** npm maintainer whose packages are listed. */
   npmMaintainer: string;
   /** Sent upstream: crates.io asks API clients to identify themselves. */
@@ -95,6 +97,8 @@ type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 const MAX_PAGES = { github: 5, crates: 5 };
 /** One budget per source, shared by all of its headers, body reads, and pages. */
 const SOURCE_BUDGET_MS = 10_000;
+/** crates.io allows one API request per second; the rest is reserve. */
+export const CRATES_IO_INTERVAL_MS = 1100;
 
 function beforeAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -174,7 +178,7 @@ export function repoOf(url: unknown, org: string): string | undefined {
   return match?.[1];
 }
 
-async function getJson(
+export async function getJson(
   fetchImpl: Fetch,
   url: string,
   headers: Record<string, string>,
@@ -291,53 +295,64 @@ function addRelease(releases: Record<string, ReleaseMetrics>, node: unknown) {
   if (name && tag && version && publishedAt) releases[name] = { tag, version, publishedAt };
 }
 
-export async function collectCrates(fetchImpl: Fetch, config: Config, now: Date = new Date()) {
-  const headers = { "user-agent": config.userAgent };
-  const crates: Record<string, CrateMetrics> = {};
-  const window = downloadsWindow(now);
-  const deadline = AbortSignal.timeout(40_000);
-  let nextRequestAt = 0;
-  // crates.io requires at most one API request per second. The existing origin
-  // shield and request coalescing keep cache misses from multiplying collections.
-  const getCrateJson = async (url: string) => {
-    const wait = nextRequestAt - Date.now();
-    if (wait > 0) await beforeAbort(new Promise((resolve) => setTimeout(resolve, wait)), deadline);
-    deadline.throwIfAborted();
-    nextRequestAt = Date.now() + 1100;
-    const signal = AbortSignal.any([deadline, AbortSignal.timeout(6000)]);
-    return getJson(fetchImpl, url, headers, signal);
-  };
+/** Every crate of the configured owner, as crates.io lists it. */
+export async function listCrates(
+  fetchImpl: Fetch,
+  config: Pick<Config, "cratesUserId" | "userAgent">,
+  signal: AbortSignal,
+): Promise<Record<string, unknown>[]> {
+  const crates: Record<string, unknown>[] = [];
   for (let page = 1; page <= MAX_PAGES.crates; page += 1) {
+    if (page > 1) await beforeAbort(new Promise((resolve) => setTimeout(resolve, CRATES_IO_INTERVAL_MS)), signal);
     const url = `https://crates.io/api/v1/crates?user_id=${encodeURIComponent(config.cratesUserId)}&per_page=100&page=${page}`;
-    const { body } = await getCrateJson(url);
-    const list = isRecord(body) && Array.isArray(body.crates) ? (body.crates as unknown[]) : [];
-    for (const crate of list) {
-      if (!isRecord(crate)) continue;
-      const id = text(crate, "id");
-      const version = text(crate, "max_stable_version") ?? text(crate, "max_version");
-      const downloads = count(crate, "downloads");
-      const recentDownloads = count(crate, "recent_downloads") ?? 0;
-      const publishedAt = text(crate, "updated_at");
-      const repo = repoOf(crate.repository, config.githubOrg);
-      if (id && version && downloads !== undefined && publishedAt) {
-        crates[id] = { version, downloads, recentDownloads, downloads30Days: { ...window }, publishedAt, ...(repo ? { repo } : {}) };
-      }
-    }
+    const { body } = await getJson(fetchImpl, url, { "user-agent": config.userAgent }, signal);
+    if (!isRecord(body) || !Array.isArray(body.crates)) throw new Error("crates.io answered without a list of crates");
+    const list = body.crates as unknown[];
+    crates.push(...list.filter(isRecord));
     if (list.length < 100) break;
   }
-  // At most 30 extra calls leave room under Bunny's 50-subrequest limit, even
-  // with all bounded source pages. Missing enrichment never erases metadata.
-  for (const [name, crate] of Object.entries(crates).slice(0, 30)) {
-    try {
-      const { body } = await getCrateJson(`https://crates.io/api/v1/crates/${encodeURIComponent(name)}/downloads`);
-      crate.downloads30Days.count = sumCrateDownloads(body, window);
-    } catch {
-      // Stop on a failure (including 429 or timeout); preserve completed counts
-      // and retry through the shorter partial-response cache.
-      break;
+  return crates;
+}
+
+export async function collectCrates(fetchImpl: Fetch, config: Config, now: Date = new Date()) {
+  const signal = AbortSignal.timeout(SOURCE_BUDGET_MS);
+  const [list, daily] = await Promise.all([
+    listCrates(fetchImpl, config, signal),
+    // Without the daily file, versions and lifetime totals are still correct.
+    collectCrateDownloads(fetchImpl, config, signal, now).catch(() => undefined),
+  ]);
+  const crates: Record<string, CrateMetrics> = {};
+  for (const crate of list) {
+    const id = text(crate, "id");
+    const version = text(crate, "max_stable_version") ?? text(crate, "max_version");
+    const downloads = count(crate, "downloads");
+    const recentDownloads = count(crate, "recent_downloads") ?? 0;
+    const publishedAt = text(crate, "updated_at");
+    const repo = repoOf(crate.repository, config.githubOrg);
+    if (id && version && downloads !== undefined && publishedAt) {
+      const downloads30Days = daily === undefined
+        ? downloadsWindow(now)
+        : { start: daily.start, end: daily.end, count: dailyCount(daily, id, text(crate, "created_at")) };
+      crates[id] = { version, downloads, recentDownloads, downloads30Days, publishedAt, ...(repo ? { repo } : {}) };
     }
   }
   return crates;
+}
+
+async function collectCrateDownloads(
+  fetchImpl: Fetch,
+  config: Config,
+  signal: AbortSignal,
+  now: Date,
+): Promise<CrateDownloads> {
+  const { body } = await getJson(fetchImpl, config.crateDownloadsUrl, { "user-agent": config.userAgent }, signal);
+  return parseCrateDownloads(body, now);
+}
+
+/** A crate that is younger than the window had no downloads in it. Other missing counts stay unknown. */
+function dailyCount(daily: CrateDownloads, id: string, createdAt: string | undefined): number | null {
+  if (Object.hasOwn(daily.counts, id)) return daily.counts[id];
+  return createdAt !== undefined && Date.parse(createdAt) >= Date.parse(daily.end) ? 0 : null;
 }
 
 export async function collectNpm(fetchImpl: Fetch, config: Config) {

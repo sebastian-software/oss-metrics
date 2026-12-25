@@ -49,6 +49,19 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
 
+      # The Pages workflow publishes this file. On its first run, it starts together with
+      # this workflow and takes about three minutes.
+      - name: Wait for the daily crate downloads
+        run: |
+          url=https://sebastian-software.github.io/oss-metrics/v1/crate-downloads.json
+          for attempt in {1..16}; do
+            # Each attempt has its own address, so that no cache keeps an early 404.
+            curl --fail --silent --show-error --output /dev/null "$url?attempt=$GITHUB_RUN_ID-$attempt" && exit 0
+            sleep 30
+          done
+          echo "::error::$url is missing. Run the workflow 'Publish to GitHub Pages' first."
+          exit 1
+
       - name: Provision script, pull zone, caching, hostname
         id: provision
         env:

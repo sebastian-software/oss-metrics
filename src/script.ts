@@ -11,6 +11,7 @@ import * as BunnySDK from "@bunny.net/edgescript-sdk";
 
 import { handleAppUsage } from "./app-tracking.ts";
 import { collectMetrics, type Config, metricsResponse } from "./collect.ts";
+import { CRATE_DOWNLOADS_URL } from "./crate-downloads.ts";
 
 const config: Config = {
   githubOrg: process.env.GITHUB_ORG ?? "sebastian-software",
@@ -19,6 +20,7 @@ const config: Config = {
   githubToken: process.env.GITHUB_TOKEN,
   skillsRepo: process.env.SKILLS_REPO ?? "skills.sebastian-software.com",
   cratesUserId: process.env.CRATES_USER_ID ?? "385008",
+  crateDownloadsUrl: process.env.CRATE_DOWNLOADS_URL ?? CRATE_DOWNLOADS_URL,
   npmMaintainer: process.env.NPM_MAINTAINER ?? "swernerx",
   userAgent: "oss-metrics (https://github.com/sebastian-software/oss-metrics)",
   rybbit: { settings: process.env.RYBBIT_CONFIG, apiKey: process.env.RYBBIT_API_KEY },
