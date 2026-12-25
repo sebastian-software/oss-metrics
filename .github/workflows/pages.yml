@@ -12,6 +12,7 @@ on:
       - 'site/**'
       - 'scripts/build-site.ts'
       - 'scripts/collect-crate-downloads.ts'
+      - 'src/collect.ts'
       - 'src/crate-downloads.ts'
       - 'package.json'
       - 'pnpm-lock.yaml'

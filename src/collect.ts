@@ -306,7 +306,8 @@ export async function listCrates(
     if (page > 1) await beforeAbort(new Promise((resolve) => setTimeout(resolve, CRATES_IO_INTERVAL_MS)), signal);
     const url = `https://crates.io/api/v1/crates?user_id=${encodeURIComponent(config.cratesUserId)}&per_page=100&page=${page}`;
     const { body } = await getJson(fetchImpl, url, { "user-agent": config.userAgent }, signal);
-    const list = isRecord(body) && Array.isArray(body.crates) ? (body.crates as unknown[]) : [];
+    if (!isRecord(body) || !Array.isArray(body.crates)) throw new Error("crates.io answered without a list of crates");
+    const list = body.crates as unknown[];
     crates.push(...list.filter(isRecord));
     if (list.length < 100) break;
   }
@@ -318,7 +319,7 @@ export async function collectCrates(fetchImpl: Fetch, config: Config, now: Date 
   const [list, daily] = await Promise.all([
     listCrates(fetchImpl, config, signal),
     // Without the daily file, versions and lifetime totals are still correct.
-    collectCrateDownloads(fetchImpl, config, signal).catch(() => undefined),
+    collectCrateDownloads(fetchImpl, config, signal, now).catch(() => undefined),
   ]);
   const crates: Record<string, CrateMetrics> = {};
   for (const crate of list) {
@@ -338,9 +339,14 @@ export async function collectCrates(fetchImpl: Fetch, config: Config, now: Date 
   return crates;
 }
 
-async function collectCrateDownloads(fetchImpl: Fetch, config: Config, signal: AbortSignal): Promise<CrateDownloads> {
+async function collectCrateDownloads(
+  fetchImpl: Fetch,
+  config: Config,
+  signal: AbortSignal,
+  now: Date,
+): Promise<CrateDownloads> {
   const { body } = await getJson(fetchImpl, config.crateDownloadsUrl, { "user-agent": config.userAgent }, signal);
-  return parseCrateDownloads(body);
+  return parseCrateDownloads(body, now);
 }
 
 /** A crate that is younger than the window had no downloads in it. Other missing counts stay unknown. */

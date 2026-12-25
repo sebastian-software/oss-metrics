@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { collectGithub, collectMetrics, collectNpm, collectReleases, collectSkills, collectCrates, type Config, metricsResponse, repoOf, versionOfTag } from "../src/collect.ts";
+import { downloadsWindow } from "../src/crate-downloads.ts";
 
 const config: Config = {
   githubOrg: "sebastian-software",
@@ -16,6 +17,12 @@ const config: Config = {
 
 const json = (body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { headers: { "content-type": "application/json", ...headers } });
+
+/** A daily file that ends on the day of `now`. */
+const crateDownloads = (now: Date) => () => {
+  const { start, end } = downloadsWindow(now);
+  return json({ schema: 1, start, end, counts: { ferroni: 640 } });
+};
 
 /** A fake upstream: one answer per source, recording every request it saw. */
 function upstream(
@@ -125,8 +132,8 @@ function upstream(
           },
         ],
       }),
-    crateDownloads: () =>
-      json({ schema: 1, start: "2026-08-25T00:00:00.000Z", end: "2026-09-24T00:00:00.000Z", counts: { ferroni: 640 } }),
+    // Yesterday's file is still valid, also if a test runs at midnight.
+    crateDownloads: crateDownloads(new Date(Date.now() - 86_400_000)),
     ...overrides,
   };
   const fetchImpl = async (url: string, init?: RequestInit) => {
@@ -144,8 +151,9 @@ function upstream(
 }
 
 test("one document for the organization, including each crate's 30-day downloads", async () => {
-  const { calls, fetchImpl } = upstream();
-  const metrics = await collectMetrics(fetchImpl, config, new Date("2026-09-24T10:00:00.123Z"));
+  const now = new Date("2026-09-24T10:00:00.123Z");
+  const { calls, fetchImpl } = upstream({ crateDownloads: crateDownloads(now) });
+  const metrics = await collectMetrics(fetchImpl, config, now);
 
   assert.equal(metrics.generatedAt, "2026-09-24T10:00:00Z");
   assert.deepEqual(metrics.sources, { github: "ok", releases: "skipped", crates: "ok", npm: "ok", skills: "ok", rybbit: "skipped" });
@@ -442,22 +450,22 @@ test("a timed-out npm source preserves healthy release data and the short partia
   assert.equal(response.headers.get("cache-control"), "public, max-age=60, s-maxage=300, must-revalidate");
 });
 
-test("the crate request budget also cancels a stalled metadata body", async (t) => {
+test("the crate request budget also cancels stalled bodies", async (t) => {
   const timeout = AbortSignal.timeout;
   const controller = new AbortController();
   t.mock.method(AbortSignal, "timeout", (milliseconds: number) =>
     milliseconds === 10_000 ? controller.signal : timeout(milliseconds),
   );
-  let cancelled = false;
-  await assert.rejects(collectCrates(async (_url, init) => {
+  const cancelled: string[] = [];
+  await assert.rejects(collectCrates(async (url, init) => {
     assert.ok(init?.signal);
     return new Response(new ReadableStream<Uint8Array>({
       start(stream) { stream.enqueue(new TextEncoder().encode("{")); },
       pull() { queueMicrotask(() => controller.abort(new Error("crate deadline"))); },
-      cancel() { cancelled = true; },
+      cancel() { cancelled.push(url); },
     }));
   }, config), /crate deadline/u);
-  assert.equal(cancelled, true);
+  assert.equal(cancelled.length, 2, "the list of crates and the daily file");
 });
 
 test("the shield, edge and browser together cannot renew a snapshot past one hour", async () => {

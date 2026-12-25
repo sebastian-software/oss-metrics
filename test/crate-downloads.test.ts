@@ -99,6 +99,7 @@ test("without a valid file, the source stays available with unknown counts and a
     () => json({ ...file, start: "2026-09-18T00:00:00.000Z" }),
     () => json({ ...file, end: "2026-10-19T12:00:00.000Z" }),
     () => json({ ...file, end: "soon" }),
+    () => json({ ...file, counts: [7] }),
   ]) {
     const metrics = await collectMetrics(upstream([metadata("one")], daily).fetchImpl, config, now);
     assert.equal(metrics.sources.crates, "ok");
@@ -108,28 +109,48 @@ test("without a valid file, the source stays available with unknown counts and a
   }
 });
 
+test("the daily file needs counts and a window of the last seven days", () => {
+  assert.deepEqual(parseCrateDownloads(file, now), file);
+  for (const counts of [[], [7], {}, null]) assert.throws(() => parseCrateDownloads({ ...file, counts }, now), /Invalid daily/u);
+  assert.deepEqual(parseCrateDownloads(file, new Date("2026-10-26T23:59:59Z")), file);
+  for (const other of ["2026-10-27T00:00:00Z", "2026-10-18T23:59:59Z"]) {
+    assert.throws(() => parseCrateDownloads(file, new Date(other)), /end at 2026-10-19/u);
+  }
+});
+
+test("an outdated file gives unknown counts, also for crates that are younger than it", async () => {
+  const later = new Date("2026-12-19T13:20:00Z");
+  const { fetchImpl } = upstream([metadata("one"), { ...metadata("new"), created_at: "2026-11-01T00:00:00Z" }], () => json(file));
+  const metrics = await collectMetrics(fetchImpl, config, later);
+  for (const name of ["one", "new"]) assert.deepEqual(metrics.crates[name].downloads30Days, downloadsWindow(later), name);
+});
+
 /** Answers the list and the downloads of each crate; `answer` can replace an answer. */
 function registry(answer: (url: string, attempt: number) => Response | undefined = () => undefined) {
   const attempts = new Map<string, number>();
   const pauses: number[] = [];
+  const events: string[] = [];
   return {
     attempts,
     pauses,
+    events,
     collect: () => collectAllCrateDownloads(async (url) => {
       const attempt = (attempts.get(url) ?? 0) + 1;
       attempts.set(url, attempt);
+      events.push(url.replace("https://crates.io/api/v1/crates", ""));
       return answer(url, attempt) ?? json(url.includes("?user_id=") ? { crates: [metadata("one"), metadata("two")] } : daily);
-    }, now, async (milliseconds) => { pauses.push(milliseconds); }),
+    }, now, async (milliseconds) => { pauses.push(milliseconds); events.push(`pause ${milliseconds}`); }),
   };
 }
 
 test("the daily job asks for every crate with a pause before each request", async () => {
-  const { attempts, collect, pauses } = registry();
+  const { collect, events } = registry();
   const result = await collect();
   assert.deepEqual(result, { ...file, counts: { one: 7, two: 7 } });
-  assert.deepEqual(parseCrateDownloads(JSON.parse(JSON.stringify(result))), result, "the edge script accepts the file");
-  assert.equal(attempts.size, 3);
-  assert.deepEqual(pauses, [1100, 1100]);
+  assert.deepEqual(parseCrateDownloads(JSON.parse(JSON.stringify(result)), now), result, "the edge script accepts the file");
+  assert.deepEqual(events, [
+    "?user_id=385008&per_page=100&page=1", "pause 1100", "/one/downloads", "pause 1100", "/two/downloads",
+  ]);
 });
 
 test("the daily job repeats failed requests and never publishes gaps", async () => {
@@ -142,4 +163,5 @@ test("the daily job repeats failed requests and never publishes gaps", async () 
   await assert.rejects(always.collect(), /answered 429/u);
   assert.equal(always.attempts.get("https://crates.io/api/v1/crates/two/downloads"), 3);
   await assert.rejects(registry((url) => url.includes("?user_id=") ? json({ crates: [] }) : undefined).collect(), /no crates/u);
+  await assert.rejects(registry((url) => url.includes("?user_id=") ? json({}) : undefined).collect(), /without a list/u);
 });

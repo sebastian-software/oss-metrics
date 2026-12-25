@@ -136,9 +136,10 @@ changes require a manual Bunny deployment.
   which the edge script reads with one request (`CRATE_DOWNLOADS_URL`). The job
   repeats failed requests and fails if a count is still missing, so the last
   complete file stays online. A crate that is not in the file has `null`, or zero
-  if it was created after the window. If the file is missing or invalid, all
-  counts are `null`, versions and lifetime totals stay available, and the response
-  cache is shortened to five minutes.
+  if it was created after the window. If the file is missing, invalid, or older than
+  seven days, all counts are `null`, versions and lifetime totals stay available, and
+  the response cache is shortened to five minutes. GitHub pauses scheduled workflows
+  after 60 days without activity in the repository; start the workflow by hand then.
 - **Releases:** `github.<repo>.release` is the release GitHub marks "Latest"
   (no drafts, no prereleases), with `version` taken from the tag (`v0.3.0` and
   `ferrolex-v0.4.0` both give the plain version; a tag without semver is left
